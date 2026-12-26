@@ -31,16 +31,67 @@ final class CounterFocusTests: XCTestCase {
         }
     }
 
-    private func makeWindow(id: CGWindowID, isFullscreened: Bool = false) -> WindowInfo {
+    private func makeWindow(id: CGWindowID, pid: pid_t = 1, isFullscreened: Bool = false) -> WindowInfo {
         WindowInfo(
             id: id,
             element: AXUIElementCreateSystemWide(),
-            ownerPID: 1,
+            ownerPID: pid,
             bundleID: "com.test",
             title: "Window \(id)",
             appName: "Test",
             isFullscreened: isFullscreened
         )
+    }
+
+    func testLateFocusFromOutgoingAppDoesNotOverrideFrontmostTab() {
+        XCTAssertTrue(AppDelegate.isOutgoingAppFocus(eventPID: 1, selectedPID: 2, frontmostPID: 2))
+        XCTAssertFalse(AppDelegate.isOutgoingAppFocus(eventPID: 2, selectedPID: 1, frontmostPID: 2))
+        XCTAssertFalse(AppDelegate.isOutgoingAppFocus(eventPID: 2, selectedPID: 2, frontmostPID: 2))
+        XCTAssertFalse(AppDelegate.isOutgoingAppFocus(eventPID: 1, selectedPID: 2, frontmostPID: nil))
+        XCTAssertFalse(AppDelegate.isOutgoingAppFocus(eventPID: 1, selectedPID: 2, frontmostPID: 3))
+    }
+
+    func testRecoveryMovesHighlightOffFirstTabWithoutAFocusEvent() throws {
+        let app = AppDelegate()
+        let group = try XCTUnwrap(app.groupManager.createGroup(
+            with: [makeWindow(id: 101), makeWindow(id: 102, pid: 2)],
+            frame: CGRect(x: 50, y: 80, width: 900, height: 650)
+        ))
+        app.tabBarPanels[group.id] = SpyTabBarPanel()
+        group.switchTo(windowID: 101)
+        XCTAssertFalse(app.needsFocusRecoveryCheck(frontmostPID: 1))
+        XCTAssertTrue(app.needsFocusRecoveryCheck(frontmostPID: 2))
+        let generation = app.focusDrivenPanelOrderGeneration
+        app.invalidateDeferredFocusPanelOrdering()
+        app.recoverMissedFocus(windowID: 102, generation: generation)
+        XCTAssertEqual(group.activeIndex, 0)
+        let current = app.focusDrivenPanelOrderGeneration
+        app.recoverMissedFocus(windowID: 102, generation: current)
+        XCTAssertNotEqual(app.focusDrivenPanelOrderGeneration, current)
+        XCTAssertEqual(group.activeIndex, 1)
+        XCTAssertFalse(app.needsFocusRecoveryCheck(frontmostPID: 2))
+    }
+
+    func testSettledFocusCorrectsOnlyStaleEventsWithinTheSameGroup() throws {
+        let app = AppDelegate()
+        let group = try XCTUnwrap(app.groupManager.createGroup(
+            with: [makeWindow(id: 101), makeWindow(id: 102), makeWindow(id: 103, isFullscreened: true)],
+            frame: CGRect(x: 50, y: 80, width: 900, height: 650)
+        ))
+        group.switchTo(windowID: 101)
+        func correction(_ id: CGWindowID?) -> CGWindowID? {
+            app.settledFocusCorrection(in: group, eventWindowID: 101, focusedWindowID: id)?.id
+        }
+        XCTAssertEqual(correction(102), 102)
+        XCTAssertNil(correction(nil))
+        XCTAssertNil(correction(101))
+        XCTAssertNil(correction(103))
+        XCTAssertNil(correction(999))
+        group.switchTo(windowID: 102)
+        XCTAssertNil(correction(102))
+        group.switchTo(windowID: 101)
+        app.beginCommitEchoSuppression(targetWindowID: 101)
+        XCTAssertNil(correction(102))
     }
 
     func testPerformCounterFocusShowsTargetPanelEvenWhenWindowAlreadyFocused() {

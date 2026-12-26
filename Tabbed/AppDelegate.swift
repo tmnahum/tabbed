@@ -295,6 +295,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hkm.start()
         hotkeyManager = hkm
 
+        scheduleFocusRecovery()
         setupStatusItem()
         groupManagerChangeCancellable = groupManager.objectWillChange.sink { [weak self] _ in
             self?.scheduleSessionAutosave(reason: "group-change")

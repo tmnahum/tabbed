@@ -148,6 +148,16 @@ extension AppDelegate {
                 Logger.log("[FOCUSDBG] order deferred drop reason=gated source=\(source) window=\(windowID) generation=\(generation)")
                 return
             }
+            // The activation event can name the previous window while macOS
+            // is still switching. Only reconcile the panel that received it.
+            if let group = self.groupManager.groups.first(where: { self.tabBarPanels[$0.id] === panel }),
+               let focused = self.settledFocusCorrection(
+                   in: group, eventWindowID: windowID,
+                   focusedWindowID: AccessibilityHelper.frontmostFocusedWindowID()
+               ) {
+                self.applyWindowFocus(pid: focused.ownerPID, windowID: focused.id, settled: true)
+                return
+            }
             Logger.log("[FOCUSDBG] order deferred apply source=\(source) window=\(windowID) generation=\(generation)")
             panel.orderAbove(windowID: windowID)
             self.onFocusPanelOrdered?(windowID)
@@ -370,9 +380,84 @@ extension AppDelegate {
     }
 
     func handleWindowFocused(pid: pid_t, element: AXUIElement) {
-        guard let windowID = AccessibilityHelper.windowID(for: element),
-              let group = ownerGroup(for: windowID, source: "windowFocused"),
+        guard let windowID = AccessibilityHelper.windowID(for: element) else { return }
+        applyWindowFocus(pid: pid, windowID: windowID, settled: false)
+    }
+
+    // AX focus notifications can be missed entirely. Only query an app
+    // that has a possible inactive tab, and keep slow AX calls off main.
+    func scheduleFocusRecovery() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  self.needsFocusRecoveryCheck(frontmostPID: pid) else {
+                self.scheduleFocusRecovery()
+                return
+            }
+            let generation = self.focusDrivenPanelOrderGeneration
+            DispatchQueue.global(qos: .utility).async {
+                let id = AccessibilityHelper.focusedWindowElement(forAppPID: pid)
+                    .flatMap { AccessibilityHelper.windowID(for: $0) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    defer { self.scheduleFocusRecovery() }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                          let id else { return }
+                    self.recoverMissedFocus(windowID: id, generation: generation)
+                }
+            }
+        }
+    }
+
+    func needsFocusRecoveryCheck(frontmostPID: pid_t) -> Bool {
+        guard !switcherController.isActive, !isCommitEchoSuppressionActive else { return false }
+        return groupManager.groups.contains { group in
+            guard !group.isCycling, let active = group.activeWindow else { return false }
+            return group.windows.contains {
+                $0.ownerPID == frontmostPID && $0.id != active.id && !$0.isFullscreened && !$0.isSeparator
+            }
+        }
+    }
+
+    func recoverMissedFocus(windowID: CGWindowID, generation: UInt64) {
+        guard generation == focusDrivenPanelOrderGeneration,
+              let group = ownerGroup(for: windowID, source: "focusRecovery"),
+              let activeID = group.activeWindow?.id,
+              let focused = settledFocusCorrection(in: group, eventWindowID: activeID, focusedWindowID: windowID)
+        else { return }
+        applyWindowFocus(pid: focused.ownerPID, windowID: focused.id, settled: true)
+    }
+
+    func settledFocusCorrection(
+        in group: TabGroup, eventWindowID: CGWindowID, focusedWindowID: @autoclosure () -> CGWindowID?
+    ) -> WindowInfo? {
+        guard !switcherController.isActive, !isCommitEchoSuppressionActive, !group.isCycling,
+              group.activeWindow?.id == eventWindowID, group.windows.count > 1,
+              let focusedID = focusedWindowID(), focusedID != eventWindowID,
+              let window = group.windows.first(where: { $0.id == focusedID }), !window.isFullscreened,
+              ownerGroup(for: focusedID, source: "settledFocus") === group else { return nil }
+        return window
+    }
+
+    // AX reports changes to an app's own focused window even after the
+    // switcher has activated another app. Keep the frontmost tab selected.
+    static func isOutgoingAppFocus(
+        eventPID: pid_t, selectedPID: pid_t?, frontmostPID: pid_t?
+    ) -> Bool {
+        guard let frontmostPID else { return false }
+        return selectedPID == frontmostPID && eventPID != frontmostPID
+    }
+
+    private func applyWindowFocus(pid: pid_t, windowID: CGWindowID, settled: Bool) {
+        guard let group = ownerGroup(for: windowID, source: "windowFocused"),
               let panel = tabBarPanels[group.id] else { return }
+        if Self.isOutgoingAppFocus(
+            eventPID: pid, selectedPID: group.activeWindow?.ownerPID,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+        ) {
+            Logger.log("[FOCUSDBG] ignored outgoing app focus pid=\(pid) window=\(windowID)")
+            return
+        }
         let eventID = nextFocusDiagnosticSequence()
 
         // Don't let a fullscreened window become the active tab —
@@ -420,7 +505,13 @@ extension AppDelegate {
             refreshPanelPlacement(for: group, panel: panel, relativeTo: windowID, orderFront: false)
         }
         Logger.log("[FOCUSDBG] event=\(eventID) type=windowFocused panelOrdering=apply window=\(windowID)")
-        orderPanelAboveFromFocusEvent(panel, windowID: windowID, source: "windowFocused#\(eventID)")
+        if settled {
+            invalidateDeferredFocusPanelOrdering(reason: "settledFocus")
+            panel.orderAbove(windowID: windowID)
+            onFocusPanelOrdered?(windowID)
+        } else {
+            orderPanelAboveFromFocusEvent(panel, windowID: windowID, source: "windowFocused#\(eventID)")
+        }
     }
 
     func handleWindowDestroyed(_ windowID: CGWindowID) {
