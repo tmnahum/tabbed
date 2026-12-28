@@ -204,6 +204,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         windowObserver.onTitleChanged = { [weak self] windowID in
             self?.handleTitleChanged(windowID)
         }
+        windowObserver.onProcessExited = { [weak self] pid in
+            Logger.log("[DEBUG] onProcessExited: pid=\(pid)")
+            self?.removeWindows(ownedByExitedProcess: pid)
+        }
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,

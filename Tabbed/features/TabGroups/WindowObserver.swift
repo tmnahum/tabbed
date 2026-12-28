@@ -18,12 +18,17 @@ class WindowObserver {
     private var elementToWindowID: [CFHashCode: CGWindowID] = [:]
     /// Real windows currently registered for AX notifications.
     private var observedWindowIDs: Set<CGWindowID> = []
+    /// Kernel exit watch per PID. NSWorkspace termination and AX destroy
+    /// notifications are both missed for some apps, which would strand their tabs.
+    private var exitSources: [pid_t: DispatchSourceProcess] = [:]
 
     var onWindowMoved: ((CGWindowID) -> Void)?
     var onWindowResized: ((CGWindowID) -> Void)?
     var onWindowFocused: ((pid_t, AXUIElement) -> Void)?
     var onWindowDestroyed: ((CGWindowID) -> Void)?
     var onTitleChanged: ((CGWindowID) -> Void)?
+    /// Fired on the main queue when a process owning observed windows exits.
+    var onProcessExited: ((pid_t) -> Void)?
 
     func isObserving(windowID: CGWindowID) -> Bool {
         observedWindowIDs.contains(windowID)
@@ -34,6 +39,7 @@ class WindowObserver {
         guard !observedWindowIDs.contains(window.id) else { return }
 
         let pid = window.ownerPID
+        watchForExit(of: pid)
 
         if observers[pid] == nil {
             let callback: AXObserverCallback = { _, element, notification, refcon in
@@ -111,6 +117,7 @@ class WindowObserver {
         // If no more grouped windows for this PID, clean up the observer entirely
         if windowCountPerPID[pid, default: 0] <= 0 {
             windowCountPerPID.removeValue(forKey: pid)
+            stopWatchingForExit(of: pid)
             let appElement = AccessibilityHelper.appElement(for: pid)
             AccessibilityHelper.removeNotification(
                 observer: observer,
@@ -133,6 +140,7 @@ class WindowObserver {
 
         if windowCountPerPID[pid, default: 0] <= 0 {
             windowCountPerPID.removeValue(forKey: pid)
+            stopWatchingForExit(of: pid)
             if let observer = observers.removeValue(forKey: pid) {
                 let appElement = AccessibilityHelper.appElement(for: pid)
                 AccessibilityHelper.removeNotification(
@@ -150,9 +158,28 @@ class WindowObserver {
             AccessibilityHelper.removeObserver(observer)
         }
         observers.removeAll()
+        exitSources.values.forEach { $0.cancel() }
+        exitSources.removeAll()
         windowCountPerPID.removeAll()
         elementToWindowID.removeAll()
         observedWindowIDs.removeAll()
+    }
+
+    /// Also fires if the process is already gone when the watch starts.
+    private func watchForExit(of pid: pid_t) {
+        guard pid > 0, exitSources[pid] == nil else { return }
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.stopWatchingForExit(of: pid)
+            self.onProcessExited?(pid)
+        }
+        exitSources[pid] = source
+        source.resume()
+    }
+
+    private func stopWatchingForExit(of pid: pid_t) {
+        exitSources.removeValue(forKey: pid)?.cancel()
     }
 
     private func handleNotification(element: AXUIElement, notification: String) {

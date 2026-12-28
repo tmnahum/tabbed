@@ -2818,7 +2818,12 @@ extension AppDelegate {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         let pid = app.processIdentifier
         Logger.log("[DEBUG] handleAppTerminated: app=\(app.localizedName ?? "?") pid=\(pid)")
+        removeWindows(ownedByExitedProcess: pid)
+    }
 
+    /// Drop every tab owned by a process that no longer exists. Reached from both
+    /// NSWorkspace and the kernel exit watch, so it must be safe to call twice.
+    func removeWindows(ownedByExitedProcess pid: pid_t) {
         let affectedWindowIDs = Set(
             groupManager.groups
                 .flatMap { $0.managedWindows }
