@@ -1361,6 +1361,7 @@ struct TabBarView: View {
         let isActive = index == group.activeIndex
         let isHovered = hoveredWindowID == window.id && draggingID == nil
         let isSelected = selectedIDs.contains(window.id)
+        let isSpringLoadTarget = group.springLoadHighlightID == window.id
         let isPinned = window.isPinned && !window.isSeparator
         let isCompactPinned = window.isCompactPinned && !window.isSeparator
 
@@ -1435,7 +1436,7 @@ struct TabBarView: View {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(window.isSeparator
                         ? (isHovered ? Color.primary.opacity(0.06) : Color.clear)
-                        : isSelected
+                        : isSelected || isSpringLoadTarget
                             ? Color.accentColor.opacity(0.15)
                             : isActive
                                 ? Color.primary.opacity(0.1)

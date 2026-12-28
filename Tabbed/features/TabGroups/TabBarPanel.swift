@@ -144,6 +144,17 @@ class TabBarPanel: NSPanel {
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = .clear
         visualEffectView.addSubview(hostingView)
+
+        let springLoadingView = TabSpringLoadingView(frame: visualEffectView.bounds)
+        springLoadingView.autoresizingMask = [.width, .height]
+        springLoadingView.tabAtPoint = { [weak self] in self?.tabWindowID(at: $0) }
+        springLoadingView.onSpringLoadHighlight = { [weak groupRef] in groupRef?.springLoadHighlightID = $0 }
+        springLoadingView.onSpringLoadTab = { [weak groupRef] windowID in
+            guard let index = groupRef?.windows.firstIndex(where: { $0.id == windowID }) else { return }
+            Logger.log("[DRAG] Spring-loaded tab \(windowID)")
+            onSwitchTab(index)
+        }
+        visualEffectView.addSubview(springLoadingView)
     }
 
     /// Position the panel above the given window frame (in AX/CG coordinates).
@@ -452,6 +463,44 @@ class TabBarPanel: NSPanel {
         }
 
         return false
+    }
+
+    /// The window whose tab is at a point (in window/panel coordinates), or nil if the
+    /// point is on a separator or outside the tabs. Spans the full bar height.
+    func tabWindowID(at point: NSPoint) -> CGWindowID? {
+        guard let group, let tabBarConfig else { return nil }
+        let tabs = group.windows
+        let showHandle = tabBarConfig.showDragHandle && group.displayMode != .fullscreen
+        let leadingPad: CGFloat = showHandle ? 4 : 2
+        let trailingPad: CGFloat = 4
+        let handleWidth: CGFloat = showHandle ? TabBarView.dragHandleWidth : 0
+        let groupCounterWidth = TabBarView.groupCounterReservedWidth(
+            counterGroupIDs: group.maximizedGroupCounterIDs,
+            currentGroupID: group.id,
+            enabled: tabBarConfig.showMaximizedGroupCounters,
+            showDragHandle: showHandle,
+            startAtZero: tabBarConfig.multiGroupCounterStartsAtZero
+        )
+        let groupNameWidth = TabBarView.groupNameReservedWidth(for: group.name)
+        let widths = TabBarView.tabWidthLayout(
+            availableWidth: frame.width - leadingPad - trailingPad - TabBarView.addButtonWidth
+                - groupCounterWidth - handleWidth - groupNameWidth,
+            tabs: tabs,
+            style: tabBarConfig.style
+        ).widths
+        let superPinnedSectionWidth = TabBarView.superPinnedSectionWidth(tabs: tabs, tabWidths: widths)
+
+        var tabX = leadingPad + (tabBarConfig.superpinnedTabsBeforeHandle ? 0 : handleWidth)
+        for (index, tab) in tabs.enumerated() {
+            if index == group.superPinnedCount {
+                tabX = leadingPad + superPinnedSectionWidth + handleWidth + groupCounterWidth + groupNameWidth
+            }
+            if point.x >= tabX && point.x < tabX + widths[index] {
+                return tab.isSeparator ? nil : tab.id
+            }
+            tabX += widths[index] + TabBarView.tabGap(after: index, tabs: tabs)
+        }
+        return nil
     }
 
     static func isGroupNameDragRegion(

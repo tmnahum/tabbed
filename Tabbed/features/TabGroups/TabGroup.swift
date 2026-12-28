@@ -26,6 +26,8 @@ class TabGroup: Identifiable, ObservableObject {
     @Published var maximizedGroupCounterIDs: [UUID] = []
     /// Insertion index shown as a drop indicator when another group is dragging tabs over this group's tab bar.
     @Published var dropIndicatorIndex: Int? = nil
+    /// Tab currently hovered by an external drag that will switch to it.
+    @Published var springLoadHighlightID: CGWindowID? = nil
     /// How many pixels the window was squeezed down when the group was created (0 if no squeeze was needed).
     var tabBarSqueezeDelta: CGFloat = 0
     /// Screen-pinned fullscreen-mode restore state.
